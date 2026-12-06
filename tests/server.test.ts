@@ -18,12 +18,14 @@ async function createHarness(options: {
   listThreads?: (args: { parentThreadId?: string }) => Promise<unknown[]>;
   providerId?: string;
   getPluginMetadata?: (args: { threadId: string; pluginId: string }) => Promise<unknown>;
+  environmentId?: string;
+  workspaceExists?: boolean;
 } = {}) {
   const providerId = options.providerId ?? "p";
   const db = options.database ?? new Database(":memory:");
   const settings = { auto: true, autoCleanup: true, afterSeconds: 86_400, minTurns: 1, maxConcurrent: 1, displayMode: "Compact banner", prompt: "Return a recap." } as RecapSettings;
   const events = new Map<string, (payload: unknown) => void>();
-  const spawned: Array<{ prompt: string; reasoningLevel: string; serviceTier?: string }> = [];
+  const spawned: Array<{ prompt: string; reasoningLevel: string; serviceTier?: string; environment?: unknown }> = [];
   let dispose!: () => Promise<void>;
   let handlers!: {
     recap_generate: (input: { threadId: string; automatic: boolean }) => Promise<{ recap: Recap | null; reason: string | null }>;
@@ -32,7 +34,7 @@ async function createHarness(options: {
     recap_settings_set: (input: RecapSettings) => Promise<RecapSettings>;
     recap_display_mode_set: (input: { displayMode: RecapSettings["displayMode"] }) => Promise<{ displayMode: RecapSettings["displayMode"] }>;
   };
-  const thread = (id: string) => ({ id, projectId: "p", environmentId: null, providerId: "p", status: "idle", visibility: "visible" as const, originPluginId: null, originKind: null, parentThreadId: null as string | null });
+  const thread = (id: string) => ({ id, projectId: "p", environmentId: options.environmentId ?? null, providerId: "p", status: "idle", visibility: "visible" as const, originPluginId: null, originKind: null, parentThreadId: null as string | null });
   const bb = {
     pluginId: "bb-recap",
     storage: {
@@ -54,6 +56,8 @@ async function createHarness(options: {
         ...(options.getPluginMetadata ? { getPluginMetadata: options.getPluginMetadata } : {}),
         output: async () => ({ output: "We did work." }), archive: async () => {}, stop: async () => {},
       },
+      environments: { get: async ({ environmentId }: { environmentId: string }) => ({ hostId: "h", path: `/work/${environmentId}` }) },
+      hosts: { pathsExist: async ({ paths }: { paths: string[] }) => ({ existence: Object.fromEntries(paths.map((path) => [path, options.workspaceExists ?? true])) }) },
       providers: { models: async () => ({ models: [{ id: "m", model: "m", supportedReasoningEfforts: [{ reasoningEffort: "low" }], defaultReasoningEffort: "low" }], providers: [{ id: providerId }] }) },
     },
     rpc: { register: (_: unknown, registered: typeof handlers) => { handlers = registered; } },
@@ -134,6 +138,27 @@ test("pagination cannot skip new requests when older pages drop out of the windo
     assert.equal(harness.spawned.length, 3);
     assert.match(harness.spawned[2].prompt, /New request 24/);
     assert.match(harness.spawned[2].prompt, /New request 25/);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("runs the worker in the thread's environment while its folder exists", async () => {
+  const harness = await createHarness({ environmentId: "env-live", workspaceExists: true });
+  try {
+    await harness.handlers.recap_generate({ threadId: "source", automatic: false });
+    assert.deepEqual(harness.spawned[0].environment, { type: "reuse", environmentId: "env-live" });
+  } finally {
+    await harness.close();
+  }
+});
+
+test("runs the worker in the project default once the thread's folder is gone", async () => {
+  const harness = await createHarness({ environmentId: "env-removed", workspaceExists: false });
+  try {
+    const generated = await harness.handlers.recap_generate({ threadId: "source", automatic: false });
+    assert.deepEqual(harness.spawned[0].environment, { type: "project-default" });
+    assert.equal(generated.recap?.summary, "We did work.");
   } finally {
     await harness.close();
   }
