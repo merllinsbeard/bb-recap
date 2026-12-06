@@ -19,7 +19,7 @@ async function createHarness(options: {
   providerId?: string;
   getPluginMetadata?: (args: { threadId: string; pluginId: string }) => Promise<unknown>;
   environmentId?: string;
-  environmentPaths?: string[];
+  workspaceExists?: boolean;
 } = {}) {
   const providerId = options.providerId ?? "p";
   const db = options.database ?? new Database(":memory:");
@@ -56,7 +56,8 @@ async function createHarness(options: {
         ...(options.getPluginMetadata ? { getPluginMetadata: options.getPluginMetadata } : {}),
         output: async () => ({ output: "We did work." }), archive: async () => {}, stop: async () => {},
       },
-      environments: { paths: async () => ({ paths: (options.environmentPaths ?? []).map((path) => ({ kind: "file", path, name: path })), truncated: false }) },
+      environments: { get: async ({ environmentId }: { environmentId: string }) => ({ hostId: "h", path: `/work/${environmentId}` }) },
+      hosts: { pathsExist: async ({ paths }: { paths: string[] }) => ({ existence: Object.fromEntries(paths.map((path) => [path, options.workspaceExists ?? true])) }) },
       providers: { models: async () => ({ models: [{ id: "m", model: "m", supportedReasoningEfforts: [{ reasoningEffort: "low" }], defaultReasoningEffort: "low" }], providers: [{ id: providerId }] }) },
     },
     rpc: { register: (_: unknown, registered: typeof handlers) => { handlers = registered; } },
@@ -142,8 +143,8 @@ test("pagination cannot skip new requests when older pages drop out of the windo
   }
 });
 
-test("runs the worker in the thread's environment while its workspace exists", async () => {
-  const harness = await createHarness({ environmentId: "env-live", environmentPaths: ["README.md"] });
+test("runs the worker in the thread's environment while its folder exists", async () => {
+  const harness = await createHarness({ environmentId: "env-live", workspaceExists: true });
   try {
     await harness.handlers.recap_generate({ threadId: "source", automatic: false });
     assert.deepEqual(harness.spawned[0].environment, { type: "reuse", environmentId: "env-live" });
@@ -152,8 +153,8 @@ test("runs the worker in the thread's environment while its workspace exists", a
   }
 });
 
-test("runs the worker in the project default once the thread's workspace is gone", async () => {
-  const harness = await createHarness({ environmentId: "env-removed", environmentPaths: [] });
+test("runs the worker in the project default once the thread's folder is gone", async () => {
+  const harness = await createHarness({ environmentId: "env-removed", workspaceExists: false });
   try {
     const generated = await harness.handlers.recap_generate({ threadId: "source", automatic: false });
     assert.deepEqual(harness.spawned[0].environment, { type: "project-default" });
