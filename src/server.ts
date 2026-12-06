@@ -644,6 +644,25 @@ export default async function plugin(bb: BbPluginApi) {
     }
   };
 
+  // A finished thread often deletes its worktree while bb still reports the
+  // environment ready; starting a worker there fails, and bb lists no paths.
+  const workerEnvironment = async (
+    environmentId: string | null,
+    signal?: AbortSignal,
+  ) => {
+    if (environmentId) {
+      const { paths } = await bb.sdk.environments.paths({
+        environmentId,
+        limit: "1",
+        includeFiles: "true",
+        includeDirectories: "true",
+        signal,
+      });
+      if (paths.length > 0) return { type: "reuse" as const, environmentId };
+    }
+    return { type: "project-default" as const };
+  };
+
   const runWorker = async (
     thread: ThreadSnapshot,
     input: { transcript: string; previousRecap?: string },
@@ -658,9 +677,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (signal?.aborted) return "";
     const worker = await bb.sdk.threads.spawn({
       projectId: thread.projectId,
-      environment: thread.environmentId
-        ? { type: "reuse", environmentId: thread.environmentId }
-        : { type: "project-default" },
+      environment: await workerEnvironment(thread.environmentId, signal),
       providerId: execution.providerId,
       model: execution.model,
       reasoningLevel: execution.reasoningLevel,
