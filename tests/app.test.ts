@@ -6,7 +6,7 @@ import * as recapHelpers from "../src/recap.ts";
 
 // Exercise the production hook's async RPC flow without requiring a BB host or DOM.
 // Hook stubs keep state between renders and expose the realtime subscription.
-function mountRecapHook(call: (method: string) => Promise<unknown>) {
+function mountRecapHook(call: (method: string) => Promise<unknown>, seen = new Map<string, unknown>()) {
   const source = readFileSync(new URL("../src/app.tsx", import.meta.url), "utf8");
   const hook = source.slice(source.indexOf("function useThreadRecap"), source.indexOf("\nfunction RecapPanel"));
   const messageStart = source.indexOf("function generationErrorMessage");
@@ -37,6 +37,8 @@ function mountRecapHook(call: (method: string) => Promise<unknown>) {
     useRealtime: (_event: string, callback: typeof realtime) => { realtime = callback; },
     isRecord: (value: unknown) => value !== null && typeof value === "object",
     RECAP_CHANGED: "recap-changed",
+    lastRecap: (threadId: string) => seen.get(threadId) ?? null,
+    keepRecap: (threadId: string, recap: unknown) => { seen.set(threadId, recap); },
   };
   const compiled = ts.transpileModule(`${messages}\n${hook}\nreturn useThreadRecap(threadIdBox.id);`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
@@ -197,4 +199,17 @@ test("a null generation result drops the recap after a read confirms it is gone"
   const view = hook.render();
   assert.equal(view.recap, null);
   assert.equal(view.error, "The thread changed while the recap was generating. Try again.");
+});
+
+test("shows the recap remembered for a thread before the server answers", async () => {
+  const seen = new Map<string, unknown>([["t1", { id: "a", summary: "Alpha" }]]);
+  const hook = mountRecapHook(async () => ({ recap: { id: "b", summary: "Beta" }, generating: false }), seen);
+  assert.equal(hook.render().recap?.summary, "Alpha");
+  hook.signal();
+  await Promise.resolve();
+  assert.equal(hook.render().recap?.summary, "Beta");
+  hook.setThreadId("t2");
+  assert.equal(hook.render().recap, null);
+  hook.setThreadId("t1");
+  assert.equal(hook.render().recap?.summary, "Beta");
 });
