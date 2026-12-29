@@ -8,6 +8,7 @@ All notable changes to Recap are documented here. The format follows
 
 ### Fixed
 
+- Draw the banner together with the thread, from the last recap this browser saw, so it no longer arrives a second later and pushes the conversation up.
 - Include the Followups thread card in the recap prompt on every provider, including Codex.
 
 ## 0.2.4 - 2026-10-09

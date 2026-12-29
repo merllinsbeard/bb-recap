@@ -31,6 +31,7 @@ import {
   shouldShowRecapBanner,
 } from "./recap";
 import type { RecapDisplayMode } from "./recap";
+import { keepDisplayMode, keepRecap, lastDisplayMode, lastRecap } from "./seen";
 import type { ModelSelection, Recap, RecapSettings, rpcContract } from "./server";
 
 const RECAP_CHANGED = "recap-changed";
@@ -70,7 +71,9 @@ function useRecapSettings() {
   rpcRef.current = rpc;
 
   const applySettings = useCallback((value: unknown) => {
-    setSettings(normalizeRecapSettings(value));
+    const next = normalizeRecapSettings(value);
+    keepDisplayMode(next.displayMode);
+    setSettings(next);
   }, []);
 
   const reload = useCallback(async (background = false) => {
@@ -99,7 +102,7 @@ function useRecapSettings() {
 function useThreadRecap(threadId: string) {
   const rpc = useRpc<typeof rpcContract>();
   const [recap, setRecap] = useState<Recap | null>(null);
-  const [recapThreadId, setRecapThreadId] = useState(threadId);
+  const [recapThreadId, setRecapThreadId] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [loading, setLoading] = useState(true);
   const [readError, setReadError] = useState<string | null>(null);
@@ -107,13 +110,14 @@ function useThreadRecap(threadId: string) {
   const threadEpoch = useRef(0);
   const epochThreadId = useRef(threadId);
   const reloadSeq = useRef(0);
-  const ownedThreadId = useRef(threadId);
+  const ownedThreadId = useRef<string | null>(null);
   if (epochThreadId.current !== threadId) {
     epochThreadId.current = threadId;
     threadEpoch.current += 1;
   }
 
   const applyRecap = (requestedThreadId: string, next: Recap | null) => {
+    keepRecap(requestedThreadId, next);
     setRecap(next);
     setRecapThreadId(requestedThreadId);
     ownedThreadId.current = requestedThreadId;
@@ -121,7 +125,7 @@ function useThreadRecap(threadId: string) {
 
   const noteThreadFailure = (requestedThreadId: string) => {
     if (ownedThreadId.current !== requestedThreadId) {
-      setRecap(null);
+      setRecap(lastRecap(requestedThreadId));
       ownedThreadId.current = requestedThreadId;
     }
     setRecapThreadId(requestedThreadId);
@@ -186,9 +190,11 @@ function useThreadRecap(threadId: string) {
     }
   }, [reload, rpc, threadId]);
 
+  // False until the server answers for this thread; the last recap seen here stands in.
   const currentThread = recapThreadId === threadId;
   return {
-    recap: currentThread ? recap : null,
+    checking: !currentThread,
+    recap: currentThread ? recap : lastRecap(threadId),
     generating: currentThread ? generating : false,
     loading: currentThread ? loading : true,
     error: currentThread ? (generationError ?? readError) : null,
@@ -267,7 +273,9 @@ function RecapComposerBannerContent({
   threadId: string;
   mode: RecapDisplayMode;
 }) {
-  const { recap, generating, loading, error, generate } = useThreadRecap(threadId);
+  const { recap, checking, generating, loading: reading, error, generate } = useThreadRecap(threadId);
+  // The remembered recap is not waiting for anything the reader asked for.
+  const loading = reading && !checking;
   const opensExpanded = bannerStartsExpanded(mode);
   const compact = mode === RECAP_DISPLAY_MODES.compact || opensExpanded;
   const [expanded, setExpanded] = useState(opensExpanded);
@@ -447,7 +455,8 @@ function RefreshButton({
 
 function RecapComposerBanner() {
   const { scope } = useComposerView();
-  const { settings, isLoading } = useRecapSettings();
+  const { settings } = useRecapSettings();
+  const mode = settings?.displayMode ?? lastDisplayMode();
   const bannerRef = useRef<HTMLDivElement>(null);
   const [isInlineMessageEditor, setIsInlineMessageEditor] = useState(false);
 
@@ -460,8 +469,8 @@ function RecapComposerBanner() {
   if (scope.kind !== "thread") return null;
   const showBanner = shouldShowRecapBanner(scope.kind, isInlineMessageEditor);
   const content =
-    !isLoading && settings && showBanner && settings.displayMode !== RECAP_DISPLAY_MODES.onDemand
-      ? <RecapComposerBannerContent threadId={scope.threadId} mode={settings.displayMode} />
+    mode && showBanner && mode !== RECAP_DISPLAY_MODES.onDemand
+      ? <RecapComposerBannerContent threadId={scope.threadId} mode={mode} />
       : null;
   return (
     <div ref={bannerRef} className="contents">
